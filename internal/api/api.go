@@ -15,6 +15,8 @@ import (
 // Stats tracks API observability counters.
 type Stats struct {
 	AvailabilityQueries atomic.Int64
+	CacheHits           atomic.Int64
+	CacheMisses         atomic.Int64
 	BookingsAccepted    atomic.Int64
 	BookingsRejected    atomic.Int64
 }
@@ -24,15 +26,17 @@ type Server struct {
 	Service *reservations.BookingService
 	Catalog *rooms.Catalog
 	Emails  *notifications.EmailNotificationSender
+	Cache   AvailabilityCache
 	Stats   Stats
 }
 
 // NewServer constructs an HTTP Server.
-func NewServer(service *reservations.BookingService, catalog *rooms.Catalog, emails *notifications.EmailNotificationSender) *Server {
+func NewServer(service *reservations.BookingService, catalog *rooms.Catalog, emails *notifications.EmailNotificationSender, cache AvailabilityCache) *Server {
 	return &Server{
 		Service: service,
 		Catalog: catalog,
 		Emails:  emails,
+		Cache:   cache,
 	}
 }
 
@@ -83,8 +87,25 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.Stats.AvailabilityQueries.Add(1)
-	free := s.Service.FindFreeRooms(stay)
+	var free []rooms.Room
+	if s.Cache != nil {
+		if cached, ok := s.Cache.Get(r.Context(), checkInStr, checkOutStr); ok {
+			s.Stats.CacheHits.Add(1)
+			free = cached
+		}
+	}
+	if free == nil {
+		s.Stats.CacheMisses.Add(1)
+		s.Stats.AvailabilityQueries.Add(1)
+		free = s.Service.FindFreeRooms(stay)
+		if free == nil {
+			free = []rooms.Room{}
+		}
+		if s.Cache != nil {
+			s.Cache.Set(r.Context(), checkInStr, checkOutStr, free)
+		}
+	}
+
 	items := make([]map[string]string, 0, len(free))
 	for _, rm := range free {
 		items = append(items, map[string]string{
@@ -136,6 +157,9 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusConflict, "Room unavailable", "Room is already booked for overlapping nights.")
 	case reservations.OutcomeAccepted:
 		s.Stats.BookingsAccepted.Add(1)
+		if s.Cache != nil {
+			s.Cache.BumpVersion(r.Context())
+		}
 		w.Header().Set("Location", "/reservations/"+res.ReservationID)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id":       res.ReservationID,
@@ -153,6 +177,9 @@ func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, http.StatusNotFound, "Reservation not found", "No active reservation "+id)
 		return
 	}
+	if s.Cache != nil {
+		s.Cache.BumpVersion(r.Context())
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -163,6 +190,8 @@ func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"availability_queries": s.Stats.AvailabilityQueries.Load(),
+		"cache_hits":           s.Stats.CacheHits.Load(),
+		"cache_misses":         s.Stats.CacheMisses.Load(),
 		"bookings_accepted":    s.Stats.BookingsAccepted.Load(),
 		"bookings_rejected":    s.Stats.BookingsRejected.Load(),
 		"emails_sent":          emailsSent,

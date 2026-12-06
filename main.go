@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"hotelbooking/internal/api"
 	"hotelbooking/internal/notifications"
@@ -105,6 +106,8 @@ func runHTTP() {
 	port := envOr("HOTEL_PORT", "5080")
 	dbHost := envOr("HOTEL_DB_HOST", "localhost")
 	dbPort := envOr("HOTEL_DB_PORT", "5432")
+	redisHost := envOr("HOTEL_REDIS_HOST", "localhost")
+	redisPort := envOr("HOTEL_REDIS_PORT", "6379")
 	dsn := fmt.Sprintf("postgres://hotel:hotel@%s:%s/hotel?sslmode=disable", dbHost, dbPort)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -132,9 +135,19 @@ func runHTTP() {
 		store = reservations.NewInMemoryReservationStore()
 	}
 
+	var cache api.AvailabilityCache
+	rdb := redis.NewClient(&redis.Options{Addr: redisHost + ":" + redisPort})
+	if err := rdb.Ping(ctx).Err(); err == nil {
+		cache = api.NewRedisAvailabilityCache(rdb, 30*time.Second)
+		log.Printf("connected to Redis at %s:%s", redisHost, redisPort)
+	} else {
+		log.Printf("Redis unavailable (%v); using in-memory cache", err)
+		cache = api.NewInMemoryAvailabilityCache(30 * time.Second)
+	}
+
 	emails := &notifications.EmailNotificationSender{}
 	svc := reservations.NewBookingService(catalog, store, emails)
-	srv := api.NewServer(svc, catalog, emails)
+	srv := api.NewServer(svc, catalog, emails, cache)
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, srv.Handler()))
