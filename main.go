@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,7 +62,7 @@ func runDemo() {
 	fmt.Printf("Free rooms 12-14 Nov: %s\n", roomNumbers(service.FindFreeRooms(nov12To14)))
 	fmt.Printf("Maya cancels %s: %v\n", mayaBooking.ReservationID, service.Cancel(mayaBooking.ReservationID))
 	fmt.Printf("Free rooms 12-14 Nov: %s\n", roomNumbers(service.FindFreeRooms(nov12To14)))
-	fmt.Printf("Confirmation emails sent: %d\n", emails.Sent)
+	fmt.Printf("Confirmation emails sent: %d\n", emails.Sent())
 }
 
 func runRace() {
@@ -92,12 +96,32 @@ func runRace() {
 	fmt.Printf("Confirmed reservations for R7 on 12-14 Nov: %d\n", store.CountConfirmed(r7, stay))
 	if store.CountConfirmed(r7, stay) > 1 {
 		fmt.Println("Double booking! Both requests checked before either one saved.")
+	} else {
+		fmt.Println("Only one guest has R7.")
 	}
 }
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envFloat(key string, fallback float64) float64 {
+	if v := os.Getenv(key); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
 	}
 	return fallback
 }
@@ -145,12 +169,39 @@ func runHTTP() {
 		cache = api.NewInMemoryAvailabilityCache(30 * time.Second)
 	}
 
-	emails := &notifications.EmailNotificationSender{}
-	svc := reservations.NewBookingService(catalog, store, emails)
+	emailDelay := time.Duration(envFloat("HOTEL_EMAIL_SECONDS", 0) * float64(time.Second))
+	queueCap := envInt("HOTEL_QUEUE_CAPACITY", 10)
+	workers := envInt("HOTEL_WORKERS", 1)
+
+	emails := &notifications.EmailNotificationSender{Delay: emailDelay}
+	queue := notifications.NewQueuedConfirmationSender(emails, queueCap, workers)
+	svc := reservations.NewBookingService(catalog, store, queue)
+	svc.SlowStep = time.Duration(envFloat("HOTEL_SLOW_STEP", 0) * float64(time.Second))
+
 	srv := api.NewServer(svc, catalog, emails, cache)
+	srv.Queue = queue
+
+	httpServer := &http.Server{
+		Addr:    ":" + port,
+		Handler: srv.Handler(),
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-stop
+		log.Println("shutting down HTTP server and draining confirmation queue...")
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelShutdown()
+		_ = httpServer.Shutdown(shutdownCtx)
+		qs := queue.Drain()
+		log.Printf("queue drained: accepted=%d completed=%d rejected=%d queued=%d", qs.Accepted, qs.Completed, qs.Rejected, qs.Queued)
+	}()
 
 	log.Printf("listening on :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, srv.Handler()))
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
 }
 
 func main() {

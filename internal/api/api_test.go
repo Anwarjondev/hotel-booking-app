@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -151,5 +152,83 @@ func TestABookingAndACancelMakeTheNextSearchFresh(t *testing.T) {
 	_ = json.Unmarshal(recAfterCancel.Body.Bytes(), &afterCancel)
 	if len(afterCancel.Rooms) != 2 {
 		t.Fatalf("expected 2 rooms after cancel, got %+v", afterCancel.Rooms)
+	}
+}
+
+func TestABookingDoesNotWaitForASlowConfirmation(t *testing.T) {
+	catalog := rooms.NewCatalog([]rooms.Room{{Number: "R7", Type: "Standard"}})
+	store := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{Delay: 250 * time.Millisecond}
+	queue := notifications.NewQueuedConfirmationSender(emails, 10, 1)
+	defer queue.Drain()
+	svc := reservations.NewBookingService(catalog, store, queue)
+	srv := NewServer(svc, catalog, emails, NewInMemoryAvailabilityCache(30*time.Second))
+	srv.Queue = queue
+
+	maya := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya)))
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", rec.Code)
+	}
+	if elapsed >= 150*time.Millisecond {
+		t.Fatalf("booking waited for slow email: %v", elapsed)
+	}
+}
+
+func TestABurstLargerThanTheBoundIsRefusedAndCounted(t *testing.T) {
+	catalog := rooms.NewCatalog([]rooms.Room{{Number: "R7", Type: "Standard"}})
+	store := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{Delay: 100 * time.Millisecond}
+	queue := notifications.NewQueuedConfirmationSender(emails, 10, 1)
+	defer queue.Drain()
+	svc := reservations.NewBookingService(catalog, store, queue)
+	srv := NewServer(svc, catalog, emails, NewInMemoryAvailabilityCache(30*time.Second))
+	srv.Queue = queue
+	h := srv.Handler()
+
+	for i := 1; i <= 30; i++ {
+		dayIn := fmt.Sprintf("2026-12-%02d", i)
+		dayOut := fmt.Sprintf("2026-12-%02d", i+1)
+		if i == 30 {
+			dayIn = "2027-01-01"
+			dayOut = "2027-01-02"
+		}
+		payload := fmt.Sprintf(`{"room":"R7","checkIn":"%s","checkOut":"%s","guestName":"G%d","guestEmail":"g%d@example.com"}`, dayIn, dayOut, i, i)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewBufferString(payload)))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("booking %d expected 201, got %d: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	qs := queue.Stats()
+	if qs.Accepted+qs.Rejected != 30 || qs.Rejected == 0 {
+		t.Fatalf("expected some rejected out of 30, got %+v", qs)
+	}
+}
+
+func TestADrainedShutdownFinishesEverythingItAccepted(t *testing.T) {
+	catalog := rooms.NewCatalog([]rooms.Room{{Number: "R7", Type: "Standard"}})
+	store := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{Delay: 20 * time.Millisecond}
+	queue := notifications.NewQueuedConfirmationSender(emails, 10, 1)
+	svc := reservations.NewBookingService(catalog, store, queue)
+	srv := NewServer(svc, catalog, emails, NewInMemoryAvailabilityCache(30*time.Second))
+	srv.Queue = queue
+	h := srv.Handler()
+
+	for i := 1; i <= 5; i++ {
+		payload := fmt.Sprintf(`{"room":"R7","checkIn":"2026-12-%02d","checkOut":"2026-12-%02d","guestName":"G%d","guestEmail":"g%d@example.com"}`, i, i+1, i, i)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewBufferString(payload)))
+	}
+
+	qs := queue.Drain()
+	if qs.Accepted != 5 || qs.Completed != 5 || qs.Queued != 0 {
+		t.Fatalf("expected 5 accepted/completed and 0 queued, got %+v", qs)
 	}
 }

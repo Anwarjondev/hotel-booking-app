@@ -26,6 +26,7 @@ type Server struct {
 	Service *reservations.BookingService
 	Catalog *rooms.Catalog
 	Emails  *notifications.EmailNotificationSender
+	Queue   *notifications.QueuedConfirmationSender
 	Cache   AvailabilityCache
 	Stats   Stats
 }
@@ -184,18 +185,26 @@ func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
-	emailsSent := 0
+	var emailsSent int64
 	if s.Emails != nil {
-		emailsSent = s.Emails.Sent
+		emailsSent = s.Emails.Sent()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"availability_queries": s.Stats.AvailabilityQueries.Load(),
 		"cache_hits":           s.Stats.CacheHits.Load(),
 		"cache_misses":         s.Stats.CacheMisses.Load(),
 		"bookings_accepted":    s.Stats.BookingsAccepted.Load(),
 		"bookings_rejected":    s.Stats.BookingsRejected.Load(),
 		"emails_sent":          emailsSent,
-	})
+	}
+	if s.Queue != nil {
+		qs := s.Queue.Stats()
+		resp["notifications_accepted"] = qs.Accepted
+		resp["notifications_completed"] = qs.Completed
+		resp["notifications_rejected"] = qs.Rejected
+		resp["notifications_queued"] = qs.Queued
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {

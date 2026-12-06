@@ -111,8 +111,8 @@ func TestOneConfirmationPerAcceptedBooking(t *testing.T) {
 
 	svc.Reserve(maya, r7, DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)})
 	svc.Reserve(omar, r7, DateRange{CheckIn: date(2026, 11, 13), CheckOut: date(2026, 11, 15)})
-	if emails.Sent != 1 {
-		t.Fatalf("expected 1 confirmation sent, got %d", emails.Sent)
+	if emails.Sent() != 1 {
+		t.Fatalf("expected 1 confirmation sent, got %d", emails.Sent())
 	}
 }
 
