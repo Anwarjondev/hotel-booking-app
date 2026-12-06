@@ -2,9 +2,11 @@ package reservations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hotelbooking/internal/rooms"
@@ -52,9 +54,11 @@ func NewPostgresReservationStore(pool *pgxpool.Pool) *PostgresReservationStore {
 func (s *PostgresReservationStore) NextID() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var maxNum int
-	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(CAST(SUBSTRING(id FROM 2) AS int)), 100) FROM reservations`).Scan(&maxNum)
-	return fmt.Sprintf("R%d", maxNum+1)
+	var id int64
+	if err := s.pool.QueryRow(ctx, `SELECT nextval('reservation_ids')`).Scan(&id); err == nil {
+		return fmt.Sprintf("R%d", id)
+	}
+	return fmt.Sprintf("R%d", time.Now().UnixNano())
 }
 
 func (s *PostgresReservationStore) HasOverlap(room rooms.Room, stay DateRange) bool {
@@ -83,7 +87,14 @@ func (s *PostgresReservationStore) Save(reservation *Reservation) error {
 		INSERT INTO reservations (id, guest_name, guest_email, room, check_in, check_out, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, reservation.ID, reservation.Guest.Name, reservation.Guest.Email, reservation.Room.Number, reservation.Stay.CheckIn, reservation.Stay.CheckOut, string(reservation.Status))
-	return err
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
+			return ErrOverlap
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *PostgresReservationStore) Find(id string) *Reservation {

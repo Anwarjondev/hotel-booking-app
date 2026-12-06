@@ -2,6 +2,7 @@ package reservations
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,5 +139,54 @@ func TestSMSConfirmationsNeedNoChangeToBookingService(t *testing.T) {
 	res := svc.Reserve(maya, r7, stay)
 	if len(sms.sent) != 1 || sms.sent[0] != res.ReservationID {
 		t.Fatalf("expected SMS for %s, got %v", res.ReservationID, sms.sent)
+	}
+}
+
+func TestTheStoreRefusesAnOverlappingSaveEvenWithoutThePreCheck(t *testing.T) {
+	store := NewInMemoryReservationStore()
+	r7 := rooms.Room{Number: "R7", Type: "Double"}
+	stay1 := DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
+	stay2 := DateRange{CheckIn: date(2026, 11, 13), CheckOut: date(2026, 11, 15)}
+
+	if err := store.Save(NewReservation("R101", Guest{Name: "Maya"}, r7, stay1)); err != nil {
+		t.Fatalf("unexpected error saving first reservation: %v", err)
+	}
+	err := store.Save(NewReservation("R102", Guest{Name: "Omar"}, r7, stay2))
+	if !errors.Is(err, ErrOverlap) {
+		t.Fatalf("expected ErrOverlap, got %v", err)
+	}
+}
+
+func TestTwoBookingsAtTheSameMomentGiveTheRoomOneReservation(t *testing.T) {
+	emails := &notifications.EmailNotificationSender{}
+	svc, store, r7, _ := setupService(emails)
+	svc.SlowStep = 30 * time.Millisecond
+	stay := DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
+
+	var r1, r2 BookingResult
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r1 = svc.Reserve(Guest{Name: "Maya"}, r7, stay)
+	}()
+	go func() {
+		defer wg.Done()
+		r2 = svc.Reserve(Guest{Name: "Omar"}, r7, stay)
+	}()
+	wg.Wait()
+
+	accepted := 0
+	if r1.Outcome == OutcomeAccepted {
+		accepted++
+	}
+	if r2.Outcome == OutcomeAccepted {
+		accepted++
+	}
+	if accepted != 1 {
+		t.Fatalf("expected exactly 1 accepted, got %d (%v, %v)", accepted, r1, r2)
+	}
+	if store.CountConfirmed(r7, stay) != 1 {
+		t.Fatalf("expected 1 confirmed in store, got %d", store.CountConfirmed(r7, stay))
 	}
 }
