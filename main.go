@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"hotelbooking/internal/api"
 	"hotelbooking/internal/notifications"
 	"hotelbooking/internal/reservations"
 	"hotelbooking/internal/rooms"
@@ -88,10 +94,60 @@ func runRace() {
 	}
 }
 
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func runHTTP() {
+	port := envOr("HOTEL_PORT", "5080")
+	dbHost := envOr("HOTEL_DB_HOST", "localhost")
+	dbPort := envOr("HOTEL_DB_PORT", "5432")
+	dsn := fmt.Sprintf("postgres://hotel:hotel@%s:%s/hotel?sslmode=disable", dbHost, dbPort)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var catalog *rooms.Catalog
+	var store reservations.ReservationStore
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err == nil && pool.Ping(ctx) == nil {
+		pgCatalog := reservations.NewPostgresRoomCatalog(pool)
+		list, err := pgCatalog.All(ctx)
+		if err == nil {
+			catalog = rooms.NewCatalog(list)
+			store = reservations.NewPostgresReservationStore(pool)
+			log.Printf("connected to PostgreSQL at %s:%s", dbHost, dbPort)
+		}
+	}
+	if store == nil {
+		log.Printf("PostgreSQL unavailable (%v); using in-memory store", err)
+		catalog = rooms.NewCatalog([]rooms.Room{
+			{Number: "R7", Type: "Standard"},
+			{Number: "R8", Type: "Deluxe"},
+		})
+		store = reservations.NewInMemoryReservationStore()
+	}
+
+	emails := &notifications.EmailNotificationSender{}
+	svc := reservations.NewBookingService(catalog, store, emails)
+	srv := api.NewServer(svc, catalog, emails)
+
+	log.Printf("listening on :%s", port)
+	log.Fatal(http.ListenAndServe(":"+port, srv.Handler()))
+}
+
 func main() {
+	if slices.Contains(os.Args[1:], "--demo") {
+		runDemo()
+		return
+	}
 	if slices.Contains(os.Args[1:], "--race") {
 		runRace()
 		return
 	}
-	runDemo()
+	runHTTP()
 }
