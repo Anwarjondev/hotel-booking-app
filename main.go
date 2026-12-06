@@ -139,6 +139,7 @@ func runHTTP() {
 
 	var catalog *rooms.Catalog
 	var store reservations.ReservationStore
+	var idempotency reservations.IdempotencyStore
 
 	pool, err := pgxpool.New(ctx, dsn)
 	if err == nil && pool.Ping(ctx) == nil {
@@ -147,6 +148,7 @@ func runHTTP() {
 		if err == nil {
 			catalog = rooms.NewCatalog(list)
 			store = reservations.NewPostgresReservationStore(pool)
+			idempotency = reservations.NewPostgresIdempotencyStore(pool)
 			log.Printf("connected to PostgreSQL at %s:%s", dbHost, dbPort)
 		}
 	}
@@ -157,6 +159,7 @@ func runHTTP() {
 			{Number: "R8", Type: "Deluxe"},
 		})
 		store = reservations.NewInMemoryReservationStore()
+		idempotency = reservations.NewInMemoryIdempotencyStore()
 	}
 
 	var cache api.AvailabilityCache
@@ -180,6 +183,7 @@ func runHTTP() {
 
 	srv := api.NewServer(svc, catalog, emails, cache)
 	srv.Queue = queue
+	srv.Idempotency = idempotency
 
 	httpServer := &http.Server{
 		Addr:    ":" + port,

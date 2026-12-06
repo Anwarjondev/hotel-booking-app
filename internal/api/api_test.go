@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +25,9 @@ func newTestServer() *Server {
 	emails := &notifications.EmailNotificationSender{}
 	svc := reservations.NewBookingService(catalog, store, emails)
 	cache := NewInMemoryAvailabilityCache(30 * time.Second)
-	return NewServer(svc, catalog, emails, cache)
+	srv := NewServer(svc, catalog, emails, cache)
+	srv.Idempotency = reservations.NewInMemoryIdempotencyStore()
+	return srv
 }
 
 func TestSearchAnswers200WithFreeRooms(t *testing.T) {
@@ -230,5 +234,100 @@ func TestADrainedShutdownFinishesEverythingItAccepted(t *testing.T) {
 	qs := queue.Drain()
 	if qs.Accepted != 5 || qs.Completed != 5 || qs.Queued != 0 {
 		t.Fatalf("expected 5 accepted/completed and 0 queued, got %+v", qs)
+	}
+}
+
+func TestTheSameKeyTwiceMakesOneBookingAndReturnsTheSameID(t *testing.T) {
+	srv := newTestServer()
+	h := srv.Handler()
+	maya := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya))
+	req1.Header.Set("Idempotency-Key", "k-7f3a")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya))
+	req2.Header.Set("Idempotency-Key", "k-7f3a")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+
+	if rec1.Code != http.StatusCreated || rec2.Code != http.StatusCreated {
+		t.Fatalf("expected 201 and 201, got %d and %d", rec1.Code, rec2.Code)
+	}
+	var b1, b2 map[string]any
+	_ = json.Unmarshal(rec1.Body.Bytes(), &b1)
+	_ = json.Unmarshal(rec2.Body.Bytes(), &b2)
+	if b1["id"] != b2["id"] {
+		t.Fatalf("expected same id, got %v vs %v", b1["id"], b2["id"])
+	}
+	if srv.Stats.BookingsAccepted.Load() != 1 {
+		t.Fatalf("expected 1 accepted booking, got %d", srv.Stats.BookingsAccepted.Load())
+	}
+}
+
+func TestTheSameKeyForADifferentRoomIsRefusedWith422(t *testing.T) {
+	srv := newTestServer()
+	h := srv.Handler()
+	mayaR7 := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+	mayaR8 := []byte(`{"room":"R8","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(mayaR7))
+	req1.Header.Set("Idempotency-Key", "k-reuse")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(mayaR8))
+	req2.Header.Set("Idempotency-Key", "k-reuse")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestTwoDifferentKeysMakeTwoBookings(t *testing.T) {
+	srv := newTestServer()
+	h := srv.Handler()
+	mayaR7 := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+	noraR7 := []byte(`{"room":"R7","checkIn":"2026-11-14","checkOut":"2026-11-16","guestName":"Nora","guestEmail":"nora@example.com"}`)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(mayaR7))
+	req1.Header.Set("Idempotency-Key", "k-1")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(noraR7))
+	req2.Header.Set("Idempotency-Key", "k-2")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+
+	if rec1.Code != http.StatusCreated || rec2.Code != http.StatusCreated {
+		t.Fatalf("expected both 201, got %d and %d", rec1.Code, rec2.Code)
+	}
+	if srv.Stats.BookingsAccepted.Load() != 2 {
+		t.Fatalf("expected 2 accepted bookings, got %d", srv.Stats.BookingsAccepted.Load())
+	}
+}
+
+func TestTheRetryHelperStopsAtItsDeadline(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	err := WithBackoff(context.Background(), 180*time.Millisecond, func() error {
+		attempts++
+		return errors.New("still failing")
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error after deadline")
+	}
+	if attempts < 2 {
+		t.Fatalf("expected multiple attempts, got %d", attempts)
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("retry took too long past deadline: %v", elapsed)
 	}
 }

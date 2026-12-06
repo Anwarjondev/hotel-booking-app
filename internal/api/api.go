@@ -1,7 +1,11 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -23,12 +27,13 @@ type Stats struct {
 
 // Server exposes the HTTP API for the hotel booking app.
 type Server struct {
-	Service *reservations.BookingService
-	Catalog *rooms.Catalog
-	Emails  *notifications.EmailNotificationSender
-	Queue   *notifications.QueuedConfirmationSender
-	Cache   AvailabilityCache
-	Stats   Stats
+	Service     *reservations.BookingService
+	Catalog     *rooms.Catalog
+	Emails      *notifications.EmailNotificationSender
+	Queue       *notifications.QueuedConfirmationSender
+	Cache       AvailabilityCache
+	Idempotency reservations.IdempotencyStore
+	Stats       Stats
 }
 
 // NewServer constructs an HTTP Server.
@@ -149,11 +154,39 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 
 	stay := reservations.DateRange{CheckIn: checkIn, CheckOut: checkOut}
 	guest := reservations.Guest{Name: req.GuestName, Email: req.GuestEmail}
+
+	idemKey := r.Header.Get("Idempotency-Key")
+	if idemKey != "" && s.Idempotency != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s", req.Room, req.CheckIn, req.CheckOut, req.GuestName, req.GuestEmail)))
+		reqHash := hex.EncodeToString(sum[:])
+		claim, err := s.Idempotency.Claim(r.Context(), idemKey, reqHash)
+		if errors.Is(err, reservations.ErrIdempotencyKeyReused) {
+			writeProblem(w, http.StatusUnprocessableEntity, "IdempotencyKeyReused", "Idempotency-Key was already used for a different booking request.")
+			return
+		}
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, "Idempotency error", err.Error())
+			return
+		}
+		if !claim.Owned && claim.StatusCode != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(claim.StatusCode)
+			_, _ = w.Write(claim.Body)
+			return
+		}
+	}
+
 	res := s.Service.Reserve(guest, rm, stay)
 	switch res.Outcome {
 	case reservations.OutcomeInvalidDates:
+		if idemKey != "" && s.Idempotency != nil {
+			_ = s.Idempotency.Release(r.Context(), idemKey)
+		}
 		writeProblem(w, http.StatusBadRequest, "Invalid dates", "checkOut must be after checkIn.")
 	case reservations.OutcomeUnavailable:
+		if idemKey != "" && s.Idempotency != nil {
+			_ = s.Idempotency.Release(r.Context(), idemKey)
+		}
 		s.Stats.BookingsRejected.Add(1)
 		writeProblem(w, http.StatusConflict, "Room unavailable", "Room is already booked for overlapping nights.")
 	case reservations.OutcomeAccepted:
@@ -161,14 +194,21 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		if s.Cache != nil {
 			s.Cache.BumpVersion(r.Context())
 		}
-		w.Header().Set("Location", "/reservations/"+res.ReservationID)
-		writeJSON(w, http.StatusCreated, map[string]any{
+		payload := map[string]any{
 			"id":       res.ReservationID,
 			"room":     rm.Number,
 			"checkIn":  req.CheckIn,
 			"checkOut": req.CheckOut,
 			"status":   "Confirmed",
-		})
+		}
+		bodyBytes, _ := json.Marshal(payload)
+		if idemKey != "" && s.Idempotency != nil {
+			_ = s.Idempotency.Complete(r.Context(), idemKey, http.StatusCreated, bodyBytes)
+		}
+		w.Header().Set("Location", "/reservations/"+res.ReservationID)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(bodyBytes)
 	}
 }
 
