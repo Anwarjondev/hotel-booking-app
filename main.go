@@ -8,36 +8,39 @@ import (
 	"sync"
 	"time"
 
-	"hotelbooking/booking"
+	"hotelbooking/internal/notifications"
+	"hotelbooking/internal/reservations"
+	"hotelbooking/internal/rooms"
 )
 
 func date(year, month, day int) time.Time {
 	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
 }
 
-func roomNumbers(rooms []booking.Room) string {
-	names := make([]string, len(rooms))
-	for i, r := range rooms {
+func roomNumbers(list []rooms.Room) string {
+	names := make([]string, len(list))
+	for i, r := range list {
 		names[i] = r.Number
 	}
 	return strings.Join(names, ", ")
 }
 
 func runDemo() {
-	r7 := booking.Room{Number: "R7", Type: "Double"}
-	r8 := booking.Room{Number: "R8", Type: "Suite"}
-	store := booking.NewInMemoryReservationStore()
-	emails := &booking.EmailNotificationSender{}
-	service := booking.NewBookingService([]booking.Room{r7, r8}, store, emails)
+	r7 := rooms.Room{Number: "R7", Type: "Double"}
+	r8 := rooms.Room{Number: "R8", Type: "Suite"}
+	catalog := rooms.NewCatalog([]rooms.Room{r7, r8})
+	store := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{}
+	service := reservations.NewBookingService(catalog, store, emails)
 
-	maya := booking.Guest{Name: "Maya", Email: "maya@example.com"}
-	omar := booking.Guest{Name: "Omar", Email: "omar@example.com"}
-	nora := booking.Guest{Name: "Nora", Email: "nora@example.com"}
+	maya := reservations.Guest{Name: "Maya", Email: "maya@example.com"}
+	omar := reservations.Guest{Name: "Omar", Email: "omar@example.com"}
+	nora := reservations.Guest{Name: "Nora", Email: "nora@example.com"}
 
-	nov12To14 := booking.DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
-	nov13To15 := booking.DateRange{CheckIn: date(2026, 11, 13), CheckOut: date(2026, 11, 15)}
-	nov14To16 := booking.DateRange{CheckIn: date(2026, 11, 14), CheckOut: date(2026, 11, 16)}
-	nov15To15 := booking.DateRange{CheckIn: date(2026, 11, 15), CheckOut: date(2026, 11, 15)}
+	nov12To14 := reservations.DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
+	nov13To15 := reservations.DateRange{CheckIn: date(2026, 11, 13), CheckOut: date(2026, 11, 15)}
+	nov14To16 := reservations.DateRange{CheckIn: date(2026, 11, 14), CheckOut: date(2026, 11, 16)}
+	nov15To15 := reservations.DateRange{CheckIn: date(2026, 11, 15), CheckOut: date(2026, 11, 15)}
 
 	fmt.Printf("Free rooms 12-14 Nov: %s\n", roomNumbers(service.FindFreeRooms(nov12To14)))
 	mayaBooking := service.Reserve(maya, r7, nov12To14)
@@ -52,18 +55,19 @@ func runDemo() {
 }
 
 func runRace() {
-	r7 := booking.Room{Number: "R7", Type: "Double"}
-	store := booking.NewInMemoryReservationStore()
-	emails := &booking.EmailNotificationSender{}
-	service := booking.NewBookingService([]booking.Room{r7}, store, emails)
+	r7 := rooms.Room{Number: "R7", Type: "Double"}
+	catalog := rooms.NewCatalog([]rooms.Room{r7})
+	store := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{}
+	service := reservations.NewBookingService(catalog, store, emails)
 	service.SlowStep = 50 * time.Millisecond
 
-	maya := booking.Guest{Name: "Maya", Email: "maya@example.com"}
-	omar := booking.Guest{Name: "Omar", Email: "omar@example.com"}
-	stay := booking.DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
+	maya := reservations.Guest{Name: "Maya", Email: "maya@example.com"}
+	omar := reservations.Guest{Name: "Omar", Email: "omar@example.com"}
+	stay := reservations.DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
 
 	fmt.Println("Maya and Omar both book R7 for 12-14 Nov at the same moment...")
-	var mayaResult, omarResult booking.BookingResult
+	var mayaResult, omarResult reservations.BookingResult
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

@@ -1,6 +1,11 @@
-package booking
+package reservations
 
-import "time"
+import (
+	"time"
+
+	"hotelbooking/internal/notifications"
+	"hotelbooking/internal/rooms"
+)
 
 // BookingOutcome describes the result of a Reserve attempt.
 type BookingOutcome string
@@ -26,28 +31,28 @@ func (r BookingResult) String() string {
 
 // BookingService coordinates availability search, reservation, and cancellation.
 type BookingService struct {
-	rooms         []Room
+	catalog       *rooms.Catalog
 	store         ReservationStore
-	notifications NotificationSender
+	notifications notifications.NotificationSender
 	SlowStep      time.Duration
 }
 
-// NewBookingService constructs a BookingService with injected dependencies.
-func NewBookingService(rooms []Room, store ReservationStore, notifications NotificationSender) *BookingService {
+// NewBookingService constructs a BookingService with injected module dependencies.
+func NewBookingService(catalog *rooms.Catalog, store ReservationStore, sender notifications.NotificationSender) *BookingService {
 	return &BookingService{
-		rooms:         rooms,
+		catalog:       catalog,
 		store:         store,
-		notifications: notifications,
+		notifications: sender,
 	}
 }
 
 // FindFreeRooms returns rooms that have no overlapping confirmed reservations.
-func (s *BookingService) FindFreeRooms(stay DateRange) []Room {
+func (s *BookingService) FindFreeRooms(stay DateRange) []rooms.Room {
 	if !stay.IsValid() {
 		return nil
 	}
-	var free []Room
-	for _, room := range s.rooms {
+	var free []rooms.Room
+	for _, room := range s.catalog.All() {
 		if !s.store.HasOverlap(room, stay) {
 			free = append(free, room)
 		}
@@ -56,7 +61,7 @@ func (s *BookingService) FindFreeRooms(stay DateRange) []Room {
 }
 
 // Reserve attempts to book a room for guest and stay.
-func (s *BookingService) Reserve(guest Guest, room Room, stay DateRange) BookingResult {
+func (s *BookingService) Reserve(guest Guest, room rooms.Room, stay DateRange) BookingResult {
 	if !stay.IsValid() {
 		return BookingResult{Outcome: OutcomeInvalidDates}
 	}
@@ -67,16 +72,19 @@ func (s *BookingService) Reserve(guest Guest, room Room, stay DateRange) Booking
 		time.Sleep(s.SlowStep)
 	}
 	res := NewReservation(s.store.NextID(), guest, room, stay)
-	s.store.Save(res)
-	_ = s.notifications.SendConfirmation(res)
+	if err := s.store.Save(res); err != nil {
+		return BookingResult{Outcome: OutcomeUnavailable}
+	}
+	_ = s.notifications.SendConfirmation(notifications.ConfirmationMessage{
+		ReservationID: res.ID,
+		GuestName:     guest.Name,
+		GuestEmail:    guest.Email,
+		RoomNumber:    room.Number,
+	})
 	return BookingResult{Outcome: OutcomeAccepted, ReservationID: res.ID}
 }
 
 // Cancel cancels an existing reservation by ID.
 func (s *BookingService) Cancel(reservationID string) bool {
-	res := s.store.Find(reservationID)
-	if res == nil {
-		return false
-	}
-	return res.Cancel()
+	return s.store.Cancel(reservationID)
 }

@@ -1,11 +1,18 @@
-package booking
+package reservations
+
+import (
+	"fmt"
+
+	"hotelbooking/internal/rooms"
+)
 
 // ReservationStore abstracts persistence of reservations.
 type ReservationStore interface {
-	HasOverlap(room Room, stay DateRange) bool
-	Save(reservation *Reservation)
+	HasOverlap(room rooms.Room, stay DateRange) bool
+	Save(reservation *Reservation) error
 	Find(id string) *Reservation
-	CountConfirmed(room Room, stay DateRange) int
+	Cancel(id string) bool
+	CountConfirmed(room rooms.Room, stay DateRange) int
 	NextID() string
 }
 
@@ -22,10 +29,10 @@ func NewInMemoryReservationStore() *InMemoryReservationStore {
 
 func (s *InMemoryReservationStore) NextID() string {
 	s.next++
-	return "R" + itoa(s.next)
+	return fmt.Sprintf("R%d", s.next)
 }
 
-func (s *InMemoryReservationStore) HasOverlap(room Room, stay DateRange) bool {
+func (s *InMemoryReservationStore) HasOverlap(room rooms.Room, stay DateRange) bool {
 	for _, row := range s.rows {
 		if row.Blocks(room, stay) {
 			return true
@@ -34,8 +41,9 @@ func (s *InMemoryReservationStore) HasOverlap(room Room, stay DateRange) bool {
 	return false
 }
 
-func (s *InMemoryReservationStore) Save(reservation *Reservation) {
+func (s *InMemoryReservationStore) Save(reservation *Reservation) error {
 	s.rows = append(s.rows, reservation)
+	return nil
 }
 
 func (s *InMemoryReservationStore) Find(id string) *Reservation {
@@ -47,7 +55,15 @@ func (s *InMemoryReservationStore) Find(id string) *Reservation {
 	return nil
 }
 
-func (s *InMemoryReservationStore) CountConfirmed(room Room, stay DateRange) int {
+func (s *InMemoryReservationStore) Cancel(id string) bool {
+	res := s.Find(id)
+	if res == nil {
+		return false
+	}
+	return res.Cancel()
+}
+
+func (s *InMemoryReservationStore) CountConfirmed(room rooms.Room, stay DateRange) int {
 	confirmed := 0
 	for _, row := range s.rows {
 		if row.Blocks(room, stay) {
@@ -55,19 +71,4 @@ func (s *InMemoryReservationStore) CountConfirmed(room Room, stay DateRange) int
 		}
 	}
 	return confirmed
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	buf := make([]byte, 0, 12)
-	for n > 0 {
-		buf = append(buf, byte('0'+n%10))
-		n /= 10
-	}
-	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
-		buf[i], buf[j] = buf[j], buf[i]
-	}
-	return string(buf)
 }

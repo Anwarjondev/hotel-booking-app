@@ -1,9 +1,12 @@
-package booking
+package reservations
 
 import (
 	"errors"
 	"testing"
 	"time"
+
+	"hotelbooking/internal/notifications"
+	"hotelbooking/internal/rooms"
 )
 
 func date(year, month, day int) time.Time {
@@ -12,7 +15,7 @@ func date(year, month, day int) time.Time {
 
 type failingNotificationSender struct{}
 
-func (failingNotificationSender) SendConfirmation(_ *Reservation) error {
+func (failingNotificationSender) SendConfirmation(_ notifications.ConfirmationMessage) error {
 	return errors.New("smtp down")
 }
 
@@ -20,21 +23,22 @@ type smsNotificationSender struct {
 	sent []string
 }
 
-func (s *smsNotificationSender) SendConfirmation(r *Reservation) error {
-	s.sent = append(s.sent, r.ID)
+func (s *smsNotificationSender) SendConfirmation(msg notifications.ConfirmationMessage) error {
+	s.sent = append(s.sent, msg.ReservationID)
 	return nil
 }
 
-func setupService(sender NotificationSender) (*BookingService, *InMemoryReservationStore, Room, Room) {
-	r7 := Room{Number: "R7", Type: "Double"}
-	r8 := Room{Number: "R8", Type: "Suite"}
+func setupService(sender notifications.NotificationSender) (*BookingService, *InMemoryReservationStore, rooms.Room, rooms.Room) {
+	r7 := rooms.Room{Number: "R7", Type: "Double"}
+	r8 := rooms.Room{Number: "R8", Type: "Suite"}
+	catalog := rooms.NewCatalog([]rooms.Room{r7, r8})
 	store := NewInMemoryReservationStore()
-	svc := NewBookingService([]Room{r7, r8}, store, sender)
+	svc := NewBookingService(catalog, store, sender)
 	return svc, store, r7, r8
 }
 
 func TestMayaGetsR7WhenItIsFree(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, r7, _ := setupService(emails)
 	maya := Guest{Name: "Maya", Email: "maya@example.com"}
 	stay := DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
@@ -46,7 +50,7 @@ func TestMayaGetsR7WhenItIsFree(t *testing.T) {
 }
 
 func TestOmarIsRefusedWhenANightIsShared(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, r7, _ := setupService(emails)
 	maya := Guest{Name: "Maya", Email: "maya@example.com"}
 	omar := Guest{Name: "Omar", Email: "omar@example.com"}
@@ -59,7 +63,7 @@ func TestOmarIsRefusedWhenANightIsShared(t *testing.T) {
 }
 
 func TestNoraCanArriveOnTheDayMayaLeaves(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, r7, _ := setupService(emails)
 	maya := Guest{Name: "Maya", Email: "maya@example.com"}
 	nora := Guest{Name: "Nora", Email: "nora@example.com"}
@@ -72,7 +76,7 @@ func TestNoraCanArriveOnTheDayMayaLeaves(t *testing.T) {
 }
 
 func TestCheckOutMustBeAfterCheckIn(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, _, r8 := setupService(emails)
 	omar := Guest{Name: "Omar", Email: "omar@example.com"}
 
@@ -83,7 +87,7 @@ func TestCheckOutMustBeAfterCheckIn(t *testing.T) {
 }
 
 func TestCancellingFreesTheRoomAgain(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, r7, _ := setupService(emails)
 	maya := Guest{Name: "Maya", Email: "maya@example.com"}
 	stay := DateRange{CheckIn: date(2026, 11, 12), CheckOut: date(2026, 11, 14)}
@@ -99,7 +103,7 @@ func TestCancellingFreesTheRoomAgain(t *testing.T) {
 }
 
 func TestOneConfirmationPerAcceptedBooking(t *testing.T) {
-	emails := &EmailNotificationSender{}
+	emails := &notifications.EmailNotificationSender{}
 	svc, _, r7, _ := setupService(emails)
 	maya := Guest{Name: "Maya", Email: "maya@example.com"}
 	omar := Guest{Name: "Omar", Email: "omar@example.com"}

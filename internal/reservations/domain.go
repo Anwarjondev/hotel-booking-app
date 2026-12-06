@@ -1,6 +1,10 @@
-package booking
+package reservations
 
-import "time"
+import (
+	"time"
+
+	"hotelbooking/internal/rooms"
+)
 
 // DateRange represents a stay where CheckIn is inclusive and CheckOut is exclusive.
 type DateRange struct {
@@ -24,12 +28,6 @@ type Guest struct {
 	Email string
 }
 
-// Room represents a hotel room.
-type Room struct {
-	Number string
-	Type   string
-}
-
 // ReservationStatus tracks whether a reservation is Confirmed or Cancelled.
 type ReservationStatus string
 
@@ -42,13 +40,13 @@ const (
 type Reservation struct {
 	ID     string
 	Guest  Guest
-	Room   Room
+	Room   rooms.Room
 	Stay   DateRange
 	Status ReservationStatus
 }
 
 // NewReservation creates a confirmed reservation.
-func NewReservation(id string, guest Guest, room Room, stay DateRange) *Reservation {
+func NewReservation(id string, guest Guest, room rooms.Room, stay DateRange) *Reservation {
 	return &Reservation{
 		ID:     id,
 		Guest:  guest,
@@ -59,7 +57,7 @@ func NewReservation(id string, guest Guest, room Room, stay DateRange) *Reservat
 }
 
 // Blocks reports whether this reservation blocks a request for room and stay.
-func (r *Reservation) Blocks(room Room, stay DateRange) bool {
+func (r *Reservation) Blocks(room rooms.Room, stay DateRange) bool {
 	return r.Status == Confirmed && r.Room == room && r.Stay.Overlaps(stay)
 }
 
