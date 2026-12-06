@@ -3,7 +3,7 @@
 ## Words
 
 The hotel's ubiquitous language: one meaning per word, and the name it has in our Python code
-(package `hotel_booking/`).
+(package `internal/`).
 
 | Word | Meaning here | Name in our code |
 |---|---|---|
@@ -158,7 +158,7 @@ Never crosses: Reservations' list of reservations. Notifications never reads it.
 Today (P04 code) the announcement is still a method call, `NotificationSender.send_confirmation(reservation)`,
 that passes the whole `Reservation`. In P06 these five fields become Notifications' own
 `Confirmation` dataclass (`reservation_id`, `guest_email`, `room_number`, `check_in`, `check_out`)
-in `hotel_booking/notifications/__init__.py`, so Notifications no longer imports `Reservation`.
+in `internal/notifications/__init__.py`, so Notifications no longer imports `Reservation`.
 
 ### Reservations → Rooms: which rooms exist? (question)
 
@@ -177,7 +177,7 @@ Reservations waits for the list, then applies its own booking rule to it.
 Never crosses: nightly prices and the out-of-service list itself; Rooms answers only with rooms on sale.
 In the other direction Rooms never sees reservations, guests or stays it was not asked about.
 
-Today (P04 code) the answer is the `rooms: list[Room]` passed to `BookingService` by `main.py`.
+Today (P04 code) the answer is the `rooms: []rooms.Room` passed to `BookingService` by `main.go`.
 
 ### Reservations → Payments: take a deposit (question, from P17)
 

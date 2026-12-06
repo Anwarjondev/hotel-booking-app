@@ -331,3 +331,116 @@ func TestTheRetryHelperStopsAtItsDeadline(t *testing.T) {
 		t.Fatalf("retry took too long past deadline: %v", elapsed)
 	}
 }
+
+func newReplicaTestServer() (*Server, *reservations.InMemoryReservationStore, *reservations.InMemoryReservationStore) {
+	catalog := rooms.NewCatalog([]rooms.Room{
+		{Number: "R7", Type: "Standard"},
+		{Number: "R8", Type: "Deluxe"},
+	})
+	primaryStore := reservations.NewInMemoryReservationStore()
+	replicaStore := reservations.NewInMemoryReservationStore()
+	emails := &notifications.EmailNotificationSender{}
+	primarySvc := reservations.NewBookingService(catalog, primaryStore, emails)
+	replicaSvc := reservations.NewBookingService(catalog, replicaStore, emails)
+	srv := NewServer(primarySvc, catalog, emails, NewInMemoryAvailabilityCache(30*time.Second))
+	srv.ReplicaService = replicaSvc
+	srv.Idempotency = reservations.NewInMemoryIdempotencyStore()
+	return srv, primaryStore, replicaStore
+}
+
+func TestABookingCanBeReadBack(t *testing.T) {
+	srv := newTestServer()
+	h := srv.Handler()
+	maya := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya)))
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/reservations/"+created.ID, nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", getRec.Code)
+	}
+}
+
+func TestSomeoneWhoHasNotWrittenReadsTheReplica(t *testing.T) {
+	srv, _, replicaStore := newReplicaTestServer()
+	_ = replicaStore.Save(reservations.NewReservation("R101", reservations.Guest{Name: "Maya"}, rooms.Room{Number: "R7"}, reservations.DateRange{
+		CheckIn:  time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
+		CheckOut: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC),
+	}))
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/reservations/R101", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from replica, got %d", rec.Code)
+	}
+	if from := rec.Header().Get("Hotel-Read-From"); from != "replica" {
+		t.Fatalf("expected Hotel-Read-From: replica, got %q", from)
+	}
+}
+
+func TestAGuestSeesHerOwnBookingWhileTheReplicaIsBehind(t *testing.T) {
+	srv, _, _ := newReplicaTestServer()
+	h := srv.Handler()
+	maya := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya)))
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", postRec.Code)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(postRec.Body.Bytes(), &created)
+
+	getReq := httptest.NewRequest(http.MethodGet, "/reservations/"+created.ID, nil)
+	for _, c := range postRec.Result().Cookies() {
+		getReq.AddCookie(c)
+	}
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from primary via read-your-writes cookie, got %d", getRec.Code)
+	}
+	if from := getRec.Header().Get("Hotel-Read-From"); from != "primary" {
+		t.Fatalf("expected Hotel-Read-From: primary, got %q", from)
+	}
+}
+
+func TestHerReadsGoBackToTheReplicaWhenTheWindowEnds(t *testing.T) {
+	srv, _, _ := newReplicaTestServer()
+	now := time.Now()
+	srv.ReadYourWrites = &ReadYourWrites{
+		Window: 5 * time.Second,
+		Now:    func() time.Time { return now },
+	}
+	h := srv.Handler()
+	maya := []byte(`{"room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","guestName":"Maya","guestEmail":"maya@example.com"}`)
+
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/reservations", bytes.NewReader(maya)))
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(postRec.Body.Bytes(), &created)
+
+	now = now.Add(6 * time.Second)
+	getReq := httptest.NewRequest(http.MethodGet, "/reservations/"+created.ID, nil)
+	for _, c := range postRec.Result().Cookies() {
+		getReq.AddCookie(c)
+	}
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if from := getRec.Header().Get("Hotel-Read-From"); from != "replica" {
+		t.Fatalf("expected Hotel-Read-From: replica after window, got %q", from)
+	}
+	if getRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 from behind replica after window, got %d", getRec.Code)
+	}
+}

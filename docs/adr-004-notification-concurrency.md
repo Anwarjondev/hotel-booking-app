@@ -20,7 +20,7 @@ running out of it takes the bookings down with the emails.
 
 ## Decision
 Send confirmations from a **bounded in-memory queue drained by a background worker**:
-`QueuedNotificationSender` in `hotel_booking/notifications/internal.py`, wired in `main.py`.
+`QueuedNotificationSender` in `internal/notifications/notifications.go`, wired in `main.go`.
 
 - It keeps the `NotificationSender` contract, so `BookingService` did not change.
 - The queue holds **10** jobs (`HOTEL_QUEUE_CAPACITY`, default 10) and there is **1** worker thread

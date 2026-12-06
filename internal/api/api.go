@@ -27,22 +27,25 @@ type Stats struct {
 
 // Server exposes the HTTP API for the hotel booking app.
 type Server struct {
-	Service     *reservations.BookingService
-	Catalog     *rooms.Catalog
-	Emails      *notifications.EmailNotificationSender
-	Queue       *notifications.QueuedConfirmationSender
-	Cache       AvailabilityCache
-	Idempotency reservations.IdempotencyStore
-	Stats       Stats
+	Service        *reservations.BookingService
+	ReplicaService *reservations.BookingService
+	Catalog        *rooms.Catalog
+	Emails         *notifications.EmailNotificationSender
+	Queue          *notifications.QueuedConfirmationSender
+	Cache          AvailabilityCache
+	Idempotency    reservations.IdempotencyStore
+	ReadYourWrites *ReadYourWrites
+	Stats          Stats
 }
 
 // NewServer constructs an HTTP Server.
 func NewServer(service *reservations.BookingService, catalog *rooms.Catalog, emails *notifications.EmailNotificationSender, cache AvailabilityCache) *Server {
 	return &Server{
-		Service: service,
-		Catalog: catalog,
-		Emails:  emails,
-		Cache:   cache,
+		Service:        service,
+		Catalog:        catalog,
+		Emails:         emails,
+		Cache:          cache,
+		ReadYourWrites: NewReadYourWrites(5 * time.Second),
 	}
 }
 
@@ -51,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /rooms/availability", s.handleAvailability)
 	mux.HandleFunc("POST /reservations", s.handleCreateReservation)
+	mux.HandleFunc("GET /reservations/{id}", s.handleGetReservation)
 	mux.HandleFunc("DELETE /reservations/{id}", s.handleCancelReservation)
 	mux.HandleFunc("GET /stats", s.handleStats)
 	mux.HandleFunc("GET /openapi.yaml", s.handleOpenAPI)
@@ -103,7 +107,9 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 	if free == nil {
 		s.Stats.CacheMisses.Add(1)
 		s.Stats.AvailabilityQueries.Add(1)
-		free = s.Service.FindFreeRooms(stay)
+		reader, source := s.PickReader(r)
+		w.Header().Set("Hotel-Read-From", string(source))
+		free = reader.FindFreeRooms(stay)
 		if free == nil {
 			free = []rooms.Room{}
 		}
@@ -205,11 +211,32 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		if idemKey != "" && s.Idempotency != nil {
 			_ = s.Idempotency.Complete(r.Context(), idemKey, http.StatusCreated, bodyBytes)
 		}
+		s.ReadYourWrites.SetCookie(w)
 		w.Header().Set("Location", "/reservations/"+res.ReservationID)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write(bodyBytes)
 	}
+}
+
+func (s *Server) handleGetReservation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	reader, source := s.PickReader(r)
+	w.Header().Set("Hotel-Read-From", string(source))
+	res := reader.FindReservation(id)
+	if res == nil {
+		writeProblem(w, http.StatusNotFound, "Reservation not found", "No reservation "+id)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         res.ID,
+		"room":       res.Room.Number,
+		"guestName":  res.Guest.Name,
+		"guestEmail": res.Guest.Email,
+		"checkIn":    res.Stay.CheckIn.Format("2006-01-02"),
+		"checkOut":   res.Stay.CheckOut.Format("2006-01-02"),
+		"status":     string(res.Status),
+	})
 }
 
 func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +248,7 @@ func (s *Server) handleCancelReservation(w http.ResponseWriter, r *http.Request)
 	if s.Cache != nil {
 		s.Cache.BumpVersion(r.Context())
 	}
+	s.ReadYourWrites.SetCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 

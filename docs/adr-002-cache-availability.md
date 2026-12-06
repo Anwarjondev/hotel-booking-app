@@ -19,7 +19,7 @@ Cache-aside in Redis 8 (service `cache` in docker-compose.yml) for GET /rooms/av
 - A successful booking (201) or cancel (204) raises `availability:version` (`INCR`) after the unit of work has
   saved the change, so every older copy becomes unreachable at once.
 - POST /reservations and DELETE /reservations/{id} never read the cache: PostgreSQL is the source of truth.
-  BookingService does not know the cache exists; it lives in hotel_booking/api_cache.py next to the API.
+  BookingService does not know the cache exists; it lives in internal/api/cache.go next to the API.
 
 ## Alternatives considered
 - No cache: always fresh and simplest, but every search costs one query per room (2,000 per 1,000 searches here).

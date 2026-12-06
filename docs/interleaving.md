@@ -2,7 +2,7 @@
 
 ## What I ran
 
-`tools/race_http.py` sends two `POST /reservations` for room R7, 2026-11-12 to
+`tools/race_http/main.go` sends two `POST /reservations` for room R7, 2026-11-12 to
 2026-11-14, at the same moment: one for Maya, one for Omar (Omar 500 ms after
 Maya). The app ran with `HOTEL_SLOW_STEP=1` (one second between the check and the
 save), against PostgreSQL on port 15432, after the R7 rows were deleted and the
@@ -72,7 +72,7 @@ why write skew is its own anomaly, and why Step 5 locks a guard row instead.
 
 | Repair | Did it stop the double booking? | What it cost, measured |
 |---|---|---|
-| In-process lock | With one instance, yes. With two, no. | Nothing, and it is worth nothing once there are two processes. One `threading.Lock` in the list store, held for one overlap check and one append: `python main.py --race` went from "Double booking!" to "Only one guest has R7." Two instances (5080 and 5081) on one PostgreSQL: both 201, R101 and R102 both Confirmed (Step 4 below). |
+| In-process lock | With one instance, yes. With two, no. | Nothing, and it is worth nothing once there are two processes. One `sync.Mutex` in the list store, held for one overlap check and one append: `go run . --race` went from "Double booking!" to "Only one guest has R7." Two instances (5080 and 5081) on one PostgreSQL: both 201, R101 and R102 both Confirmed (Step 4 below). |
 | `SELECT ... FOR UPDATE` on a guard row | Yes | Omar waited **0.91 seconds** at his `FOR UPDATE` for a room he was never going to get (and 0.70 s in the plain-psql repeat, where B started 0.3 s after A). Every booking for a room queues behind the one in front, for as long as that transaction lasts. |
 | Optimistic version checking | Yes | **Nobody waited.** Both sessions read `version = 0` without a lock (no statement took longer than 1.9 ms); the loser's `UPDATE ... WHERE version = 0` matched 0 rows, so it rolled back and did its work a second time (Maya: 2 attempts, Omar: 1). Cheap when clashes are rare, wasteful when they are common. |
 | Exclusion constraint | Yes - with one instance and with two | Only covers a rule that fits inside one table; the refusal arrives as a constraint violation (SQLSTATE 23P01) the app must turn into a readable 409; and it could not be switched on until the rows that already broke it were cleaned up (R102 cancelled). Every reservation write also maintains a GiST index. |
@@ -87,7 +87,7 @@ Instance 1 on http://localhost:5080 and instance 2 on http://localhost:5081
 (`HOTEL_PORT=5081`), both with `HOTEL_SLOW_STEP=1`, both on PostgreSQL port 15432
 and Redis port 16379. Both answered `GET /stats` with
 `{"searches":0,"databaseQueries":0,"cacheHits":0,"cacheMisses":0}`. Then
-`python tools/race_http.py http://localhost:5081`:
+`python tools/race_http/main.go http://localhost:5081`:
 
 ```
 Two bookings for R7, 2026-11-12 to 2026-11-14, sent at the same moment.

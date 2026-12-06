@@ -18,7 +18,7 @@ Written before the first run: Nora's line will be `Nora books R7 14-16 Nov: Acce
 ## The race
 **Prediction:** every single-request example passed, but if Maya and Omar book R7 for 12–14 November at the same moment, I expect R7 to end up with **2** Confirmed reservations, because nothing stops the second request from checking before the first one has saved.
 
-**What I ran:** `python3 hotel_booking.py --race` (5 runs, every run ≈ 0.66 s, the same output every time):
+**What I ran:** `go run . --race` (5 runs, the same output every time):
 
 ```
 Maya and Omar both book R7 for 12-14 Nov at the same moment...

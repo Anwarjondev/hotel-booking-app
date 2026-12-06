@@ -88,3 +88,8 @@ func (s *BookingService) Reserve(guest Guest, room rooms.Room, stay DateRange) B
 func (s *BookingService) Cancel(reservationID string) bool {
 	return s.store.Cancel(reservationID)
 }
+
+// FindReservation retrieves a reservation by ID.
+func (s *BookingService) FindReservation(reservationID string) *Reservation {
+	return s.store.Find(reservationID)
+}

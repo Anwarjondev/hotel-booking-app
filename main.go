@@ -184,6 +184,17 @@ func runHTTP() {
 	srv := api.NewServer(svc, catalog, emails, cache)
 	srv.Queue = queue
 	srv.Idempotency = idempotency
+	rywSeconds := envFloat("HOTEL_READ_YOUR_WRITES_SECONDS", 5)
+	srv.ReadYourWrites = api.NewReadYourWrites(time.Duration(rywSeconds * float64(time.Second)))
+
+	replicaHost := envOr("HOTEL_REPLICA_HOST", "localhost")
+	replicaPort := envOr("HOTEL_REPLICA_PORT", "5433")
+	replicaDSN := fmt.Sprintf("postgres://hotel:hotel@%s:%s/hotel?sslmode=disable", replicaHost, replicaPort)
+	if rpool, rerr := pgxpool.New(ctx, replicaDSN); rerr == nil && rpool.Ping(ctx) == nil {
+		replicaStore := reservations.NewPostgresReservationStore(rpool)
+		srv.ReplicaService = reservations.NewBookingService(catalog, replicaStore, queue)
+		log.Printf("connected to PostgreSQL replica at %s:%s", replicaHost, replicaPort)
+	}
 
 	httpServer := &http.Server{
 		Addr:    ":" + port,

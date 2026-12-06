@@ -3,7 +3,7 @@
 P10 measurements. Every run: PostgreSQL 18 on localhost:15432 and Redis 8 on localhost:16379 (Docker),
 the app on http://localhost:5080 with `HOTEL_DB_PORT=15432 HOTEL_REDIS_PORT=16379`, December reservations
 deleted before each run so all 30 burst bookings are legal (R7 and R8, one night each, 1-15 December).
-Commands: terminal 1 `HOTEL_EMAIL_SECONDS=1 .venv/bin/python main.py`, terminal 2 `.venv/bin/python tools/burst.py`.
+Commands: terminal 1 `HOTEL_EMAIL_SECONDS=1 go run .`, terminal 2 `go run ./tools/burst`.
 
 ## What the email was costing the guest
 
@@ -68,8 +68,8 @@ The request time is HTTP and PostgreSQL, nothing to do with the email any more.
 
 ## Why an unbounded queue is not the answer
 
-Terminal 1: `HOTEL_EMAIL_SECONDS=1 HOTEL_QUEUE_CAPACITY=10000 .venv/bin/python main.py` (a queue so big
-that nothing is ever refused). Terminal 2: `.venv/bin/python tools/burst.py`.
+Terminal 1: `HOTEL_EMAIL_SECONDS=1 HOTEL_QUEUE_CAPACITY=10000 go run .` (a queue so big
+that nothing is ever refused). Terminal 2: `go run ./tools/burst`.
 
 ```
 Sending 30 bookings, one after another...
@@ -105,8 +105,8 @@ stops when the process runs out of memory and takes the bookings down with the e
 
 ## With a bound, and counted rejections
 
-Terminal 1: `HOTEL_EMAIL_SECONDS=1 .venv/bin/python main.py` (default bound: `HOTEL_QUEUE_CAPACITY=10`,
-`HOTEL_WORKERS=1`). Terminal 2: `.venv/bin/python tools/burst.py`.
+Terminal 1: `HOTEL_EMAIL_SECONDS=1 go run .` (default bound: `HOTEL_QUEUE_CAPACITY=10`,
+`HOTEL_WORKERS=1`). Terminal 2: `go run ./tools/burst`.
 
 ```
 Sending 30 bookings, one after another...
@@ -162,7 +162,7 @@ the failure shows only in the counters, as `accepted != completed + queued`.
 
 ## What stopping the app does
 
-`main.py` wraps `uvicorn.run` in `try/finally` and calls `notifications.close(drain=True)` when uvicorn
+`main.go` wraps `go run ..run` in `try/finally` and calls `notifications.close(drain=True)` when go run .
 returns, which it does on Ctrl+C (SIGINT) and SIGTERM.
 
 **A polite shutdown.** `HOTEL_EMAIL_SECONDS=1`, burst, then 2.5 s later `GET /stats` showed

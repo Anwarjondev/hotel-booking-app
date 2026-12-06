@@ -45,3 +45,7 @@ CREATE TABLE idempotency_keys (
 );
 
 INSERT INTO rooms (number, type) VALUES ('R7', 'Standard'), ('R8', 'Deluxe');
+
+-- P12 Step 1: the replica's place in the primary's memory. The primary keeps every change the
+-- replica has not received yet, so a replica that was stopped for a while can catch up again.
+SELECT pg_create_physical_replication_slot('replica');

@@ -7,7 +7,7 @@ Supersedes: nothing. Extends ADR-001 (the modular monolith) and ADR-002 (the cac
 The booking rule (S2) is: a room never has two Confirmed reservations covering the same night. Until P09
 that rule lived only in `BookingService.reserve`, which checks for an overlap and then saves. With one
 request at a time it holds, and all 17 P08 checks were green. With two requests at the same moment it does
-not: both read "no clash", both insert, both commit. `tools/race_http.py` (with `HOTEL_SLOW_STEP=1`)
+not: both read "no clash", both insert, both commit. `tools/race_http/main.go` (with `HOTEL_SLOW_STEP=1`)
 reproduced it on every run: Maya and Omar both got `201 Created` (R101 and R102) and psql showed two
 Confirmed rows for R7, 12-14 Nov. `docs/interleaving.md` has the statement-by-statement trace from
 PostgreSQL's own log.
@@ -43,8 +43,8 @@ Reservation ids come from the sequence `reservation_ids`, so two concurrent book
 R101 and fail on the primary key instead of on the booking rule.
 
 ## Alternatives considered
-**An in-process lock.** A `threading.Lock` around check-then-save in the store. Correct with one instance:
-`python main.py --race` went from "Double booking!" to "Only one guest has R7.". Worthless with two: a
+**An in-process lock.** A `sync.Mutex` around check-then-save in the store. Correct with one instance:
+`go run . --race` went from "Double booking!" to "Only one guest has R7.". Worthless with two: a
 second process has its own lock and neither waits for the other. Measured in Step 4: two instances on
 ports 5080 and 5081, the same race, both `201`, two Confirmed rows. Rejected: capacity planning already
 assumes we can add instances, and on the API path (PostgreSQL store) the lock is not even involved.

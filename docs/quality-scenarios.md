@@ -51,7 +51,7 @@ Already proven for one booking by `test_a_failed_confirmation_keeps_the_booking`
 | Artifact | BookingService.reserve and the reservation store |
 | Response | In each pair one guest gets Confirmed, the other gets Unavailable |
 | Measure | Exactly 1 Confirmed reservation per pair; 0 double bookings |
-| Checked in | P09: one pair through `tools/race_http.py`, with one instance and with two, gives one 201 and one 409 and exactly 1 Confirmed row (the exclusion constraint `reservations_no_overlap`, ADR-003); `--race` prints "Only one guest has R7."; two tests in test_api.py. The 100-pair load is left for P23. |
+| Checked in | P09: one pair through `tools/race_http/main.go`, with one instance and with two, gives one 201 and one 409 and exactly 1 Confirmed row (the exclusion constraint `reservations_no_overlap`, ADR-003); `--race` prints "Only one guest has R7."; two tests in test_api.py. The 100-pair load is left for P23. |
 
 ## S4 · Security: a guest cannot read someone else's reservation
 
@@ -75,7 +75,7 @@ Already proven for one booking by `test_a_failed_confirmation_keeps_the_booking`
 | Artifact | The notification sender and the composition root |
 | Response | A new sender class is added; BookingService is not edited |
 | Measure | 0 changes to BookingService; at most 2 files change |
-| Checked in | P04 (SMS sender, done: `SmsNotificationSender` in hotel_booking/notifications.py plus its test) |
+| Checked in | P04 (SMS sender, done: `SmsNotificationSender` in internal/notifications.py plus its test) |
 
 ## S6 · Sustainability: energy per 1,000 searches
 

@@ -30,11 +30,11 @@ Reads that may be a moment old go to the replica:
 Except for a guest who has just written. A booking (201) or a cancel (204) sets the cookie
 `hotel-wrote-at` (milliseconds since 1970, Max-Age 5 s, HttpOnly, SameSite=lax); while it is younger
 than 5 seconds, that client's two reads above go to the primary (`ReadYourWrites` in
-hotel_booking/api_reads.py, window from `HOTEL_READ_YOUR_WRITES_SECONDS`). 5 s is about thirty times the
+internal/api/reads.go, window from `HOTEL_READ_YOUR_WRITES_SECONDS`). 5 s is about thirty times the
 worst lag measured (169 ms) and over a thousand times the lag of a single booking.
 
 The reads run outside any transaction (a `Session` that is closed, never committed). If the replica is
-stopped, restarting or refusing connections - anything psycopg reports as an `OperationalError` - the
+stopped, restarting or refusing connections - anything pgx/v5 reports as an `OperationalError` - the
 read is asked again on the primary. Every read that reached a database answers with
 `Hotel-Read-From: primary` or `replica`.
 

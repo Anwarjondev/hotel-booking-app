@@ -39,7 +39,7 @@ into a lost booking from the guest's point of view.
   repeat still says `Confirmed`, and `GET`/`DELETE` is how a client learns the current state.
 - Because the key and the booking now share a transaction, a deadlocked reservation INSERT (`40P01`) is retried
   once from its savepoint instead of throwing the claimed key away with a 500.
-- Clients retry with `with_backoff` (`hotel_booking/api_retry.py`): exponential backoff from 100 ms doubling to
+- Clients retry with `with_backoff` (`internal/api/retry.go`): exponential backoff from 100 ms doubling to
   a 3200 ms ceiling, full jitter (a random wait between 0 and the ceiling), and they stop at the caller's
   deadline, measured on a clock that counts the attempts as well as the waits. They retry only what might
   succeed next time - a timeout, a refused connection, a 503 - never a 400 or a 422.

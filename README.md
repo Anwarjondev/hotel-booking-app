@@ -1,37 +1,32 @@
-# P03 · Hotel booking, first version (Go)
+# hotel-booking-app (Go)
 
-Extract the ZIP and open a terminal in the extracted folder.
+A hotel room booking app in Go, built step by step over the course practices **P03 → P12**. Guests search for free rooms, book a room for a stay, look at their booking, and cancel it.
 
-Go: install Go 1.21 or newer. Everything is in one main.go file next to go.mod; no packages are needed.
+## Architecture (end of P12)
 
-```text
-go version
-go run .
+- **Modular monolith** (P06, `docs/adr-001-modular-monolith.md`): `internal/rooms`, `internal/reservations`, `internal/payments`, and `internal/notifications` with compile-time package boundaries.
+- **HTTP API** (P07, `net/http` on `:5080`, `docs/openapi.yaml`): `GET /rooms/availability`, `POST /reservations`, `GET /reservations/{id}`, `DELETE /reservations/{id}`, `GET /stats`, `GET /openapi.yaml` with RFC 9457 Problem Details.
+- **PostgreSQL** (`db/init.sql`, `pgx/v5`): rooms, reservations, and idempotency keys.
+- **Concurrency protection** (P09, `docs/adr-003-booking-concurrency.md`): PostgreSQL `EXCLUDE USING gist` constraint `reservations_no_overlap` and `reservation_ids` sequence.
+- **Redis cache-aside** (P08, `docs/adr-002-cache-availability.md`): 30s TTL with version bump on booking and cancel.
+- **Bounded confirmation queue** (P10, `docs/adr-004-notification-concurrency.md`): buffered channel (`HOTEL_QUEUE_CAPACITY`, default `10`) with worker goroutines (`HOTEL_WORKERS`, default `1`) and graceful drain on `SIGINT`/`SIGTERM`.
+- **Idempotent booking & retry** (P11, `docs/adr-005-idempotent-booking.md`): `Idempotency-Key` header (replays `201`, rejects different payload with `422`) and `WithBackoff` exponential backoff + full jitter + deadline.
+- **Read replica & read-your-writes** (P12, `docs/adr-006-read-replica.md`): streaming replica on `:5433`, `hotel-wrote-at` cookie routing reads to primary for `HOTEL_READ_YOUR_WRITES_SECONDS` (default `5s`), and `Hotel-Read-From: primary|replica` response header.
+
+## Run
+
+```bash
+docker compose up -d --wait
+HOTEL_DB_PORT=15432 HOTEL_REDIS_PORT=16379 go run .
+```
+
+Other modes and tools:
+
+```bash
+go test -race -v ./...
+go run . --demo
 go run . --race
+go run ./tools/measure
+go run ./tools/race_http
+go run ./tools/burst
 ```
-
-The normal demo prints:
-
-```text
-Free rooms 12-14 Nov: R7, R8
-Maya books R7 12-14 Nov: Accepted R101
-Omar books R7 13-15 Nov: Unavailable
-Nora books R7 14-16 Nov: Accepted R102
-Omar books R8 15-15 Nov: InvalidDates
-Free rooms 12-14 Nov: R8
-Maya cancels R101: True
-Free rooms 12-14 Nov: R7, R8
-Confirmation emails sent: 2
-```
-
-The race demo prints:
-
-```text
-Maya and Omar both book R7 for 12-14 Nov at the same moment...
-Maya: Accepted R101
-Omar: Accepted R102
-Confirmed reservations for R7 on 12-14 Nov: 2
-Double booking! Both requests checked before either one saved.
-```
-
-Reservations are kept in memory, so restarting clears them. The race demo shows the double booking that later practices fix.

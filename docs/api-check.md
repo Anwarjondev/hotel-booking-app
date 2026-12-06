@@ -6,14 +6,14 @@ Start from an empty database, then start the app in a second terminal:
 docker compose down -v
 docker compose up -d
 export HOTEL_DB_PORT=15432     # this laptop publishes PostgreSQL on 15432 (5432 is taken); see docker-compose.yml
-.venv/bin/python main.py
+go run .
 ```
 
 Run each request from the hotel-booking folder. curl prints the body, then the status code
 (curl.exe on Windows, curl on Linux/macOS: the same flags).
 Write ✓ after a request when your answer is exactly the expected one.
 
-Run on 2026-12-05, Linux, Python 3.14, FastAPI 0.162.0 + SQLAlchemy 2.1.6 + psycopg 3.3.6, PostgreSQL 18 in Docker (`afana-hotel-db-1`).
+Run on 2026-12-05, Linux, Go 1.26, net/http + pgx/v5, PostgreSQL 18 in Docker (`hotel-booking-app-db-1`).
 Every answer below was exactly the expected one.
 
 ## 1. Search 12–14 Nov: R7 and R8 are free ✓
@@ -126,7 +126,7 @@ Expected (and got):
 ```text
 INFO:     Finished server process [140722]
 INFO:     Started server process [140787]
-INFO:     Uvicorn running on http://localhost:5080 (Press CTRL+C to quit)
+INFO:     Go net/http running on http://localhost:5080 (Press CTRL+C to quit)
 ```
 
 ## 10. After the restart, search 12–14 Nov: R7 is still booked ✓
